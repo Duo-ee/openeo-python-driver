@@ -14,10 +14,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - revision: upstream-base
-            sha: 676cb4f544949694746633fb9af6fcfc458d76d4
-          - revision: pull-request
-            sha: f59cf12fbb84fafc3c8026d0899205637047d019
+          - revision: test-fix
+            sha: 29ae7633354d0c0b31c11744c93dda79cffa2bb0
+          - revision: pr-572-plus-test-fix
+            sha: 63a65020d573d32c23fbe6eeff069286c94ed4db
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
