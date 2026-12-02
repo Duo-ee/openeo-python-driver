@@ -1,0 +1,61 @@
+name: Verify vector filter_bbox on Linux
+on:
+  push:
+    branches:
+      - codex/verify-vector-bbox-linux
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: Vector cube and HTTP regression tests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    env:
+      CANDIDATE_SHA: d97f7253b717e8cea99512ba2219a54fa6fab3f4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+      - name: Install the candidate and test dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          python -m pip install '.[dev]' 'openeo==0.55.0' 'pandas==2.3.3'
+          python -V
+          python -m pip freeze
+      - name: Filter vector data over HTTP and check existing raster paths
+        run: |
+          python -m pytest -q --tb=short \
+            tests/test_views_execute.py::test_load_url_filter_bbox \
+            tests/test_views_execute.py::TestVectorCubeLoading::test_load_url_geojson \
+            tests/test_views_execute.py::test_execute_filter_bbox \
+            tests/test_views_execute.py::test_execute_filter_bbox_integer_crs \
+            tests/test_views_execute.py::test_execute_03_style_filter_bbox \
+            tests/test_dry_run.py::test_mask_polygon_and_filter_bbox
+      - name: Vector cube regression suite
+        if: success() || failure()
+        run: python -m pytest -q --tb=short tests/test_vectorcube.py
+      - name: Aggregate spatial dry-run control
+        if: success() || failure()
+        run: python -m pytest -q --tb=short tests/test_dry_run.py::test_aggregate_spatial_and_filter_bbox
+      - name: Check out upstream base for failure comparison
+        if: failure()
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: Open-EO/openeo-python-driver
+          ref: 676cb4f544949694746633fb9af6fcfc458d76d4
+          submodules: recursive
+          path: baseline
+          persist-credentials: false
+      - name: Compare the two known control assertions on upstream with the same dependencies
+        if: failure()
+        working-directory: baseline
+        run: |
+          python -c "import openeo_driver; print(openeo_driver.__file__)"
+          python -m pytest -q --tb=short \
+            tests/test_vectorcube.py::TestDriverVectorCube::test_get_bounding_box_geojson_not_wgs84 \
+            tests/test_dry_run.py::test_aggregate_spatial_and_filter_bbox
