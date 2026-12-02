@@ -26,7 +26,7 @@ from openeo_driver.constants import RESAMPLE_SPATIAL_ALIGN_DEFAULT
 from openeo_driver.datastructs import ResolutionMergeArgs, SarBackscatterArgs, StacAsset, SaveResultHints
 from openeo_driver.errors import FeatureUnsupportedException, InternalException, ProcessGraphInvalidException, \
     OpenEOApiException, ProcessParameterInvalidException
-from openeo_driver.util.geometry import GeometryBufferer, reproject_geometry, validate_geojson_coordinates
+from openeo_driver.util.geometry import BoundingBox, GeometryBufferer, reproject_geometry, validate_geojson_coordinates
 from openeo_driver.util.ioformats import IOFORMATS
 from openeo_driver.util.pgparsing import SingleRunUDFProcessGraph
 from openeo_driver.util.utm import area_in_square_meters
@@ -335,6 +335,20 @@ class DriverVectorCube:
     def filter_bands(self, bands) -> "DriverVectorCube":
         return self.with_cube(self._cube.sel({self.DIM_PROPERTIES: bands}))
 
+    def filter_bbox(self, west, south, east, north, crs=None, base=None, height=None) -> "DriverVectorCube":
+        """Keep whole geometries within a horizontal extent and their corresponding cube values."""
+        if base is not None or height is not None:
+            raise FeatureUnsupportedException("Vertical extents are not supported for filter_bbox on vector cubes.")
+        extent_crs = CRS.from_user_input(crs or self.CRS_LAT_LNG)
+        if extent_crs.equals(self.CRS_LAT_LNG, ignore_axis_order=True):
+            region = BoundingBox(west, south, east, north, crs="EPSG:4326").as_geometry()
+        else:
+            region = shapely.geometry.box(west, south, east, north)
+        # Evaluate in the extent's CRS, keeping the original coordinates in the result.
+        keep = self.get_geometries().to_crs(extent_crs).within(region).to_numpy()
+        values = self._cube.isel({self.DIM_GEOMETRY: keep}) if self._cube is not None else None
+        return type(self)(geometries=self._geometries.iloc[keep], cube=values)
+
     def with_cube(self, cube: xarray.DataArray) -> "DriverVectorCube":
         """Create new vector cube with same geometries but new cube"""
         log.info(f"Creating vector cube with new cube {cube.name!r}")
@@ -591,15 +605,19 @@ class DriverVectorCube:
                         ]
                     except ValueError:
                         pass
-                stacked = self._cube.stack(prop=self._cube.dims[1:])
-                log.info(f"Flattened cube component of vector cube to {stacked.shape[1]} properties")
+                property_axes = [self._cube.get_index(dim) for dim in self._cube.dims[1:]]
+                log.info("Flattening cube component of vector cube to %d properties", numpy.prod(self._cube.shape[1:]))
                 name_prefix = [flatten_prefix] if flatten_prefix else []
-                for p in stacked.indexes["prop"]:
-                    if only_numeric and type(stacked.sel(prop=p)[0].item()) not in [int, float]:
-                        continue
-                    name = flatten_name_joiner.join(str(x) for x in name_prefix + list(p))
+                for position in numpy.ndindex(self._cube.shape[1:]):
+                    column = self._cube[(slice(None), *position)]
+                    if only_numeric:
+                        numeric = type(column[0].item()) in (int, float) if column.size else column.dtype.kind in "iuf"
+                        if not numeric:
+                            continue
+                    labels = [axis[i] for axis, i in zip(property_axes, position)]
+                    name = flatten_name_joiner.join(str(x) for x in name_prefix + labels)
                     # TODO: avoid column collisions?
-                    df[name] = stacked.sel(prop=p)
+                    df[name] = column
             else:
                 # TODO: better fallback column/property name in this case?
                 df[flatten_prefix or "_vc"] = self._cube

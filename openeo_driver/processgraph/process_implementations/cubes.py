@@ -339,9 +339,12 @@ def filter_labels(args: ProcessArgs, env: EvalEnv) -> DriverDataCube:
 
 
 @process
-def filter_bbox(args: ProcessArgs, env: EvalEnv) -> DriverDataCube:
-    cube: DriverDataCube = args.get_required("data", expected_type=DriverDataCube)
+def filter_bbox(args: ProcessArgs, env: EvalEnv) -> Union[DriverDataCube, DriverVectorCube]:
+    cube = args.get_required("data", expected_type=(DriverDataCube, DriverVectorCube))
     spatial_extent = _extract_bbox_extent(args, "extent", process_id="filter_bbox")
+    if isinstance(cube, DriverVectorCube):
+        extent = args["extent"]
+        return cube.filter_bbox(**spatial_extent, base=extent.get("base"), height=extent.get("height"))
     return cube.filter_bbox(**spatial_extent)
 
 

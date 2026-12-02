@@ -20,6 +20,60 @@ from .data import get_path
 
 class TestDriverVectorCube:
 
+    def test_filter_bbox_preserves_geometry_value_alignment(self):
+        points = [
+            Point(0, 0),
+            Point(0, 1),
+            shapely.geometry.box(0, 0, 2, 2),
+            shapely.geometry.LineString([(1, 1), (3, 1)]),
+            Point(),
+            None,
+            Point(1, 1),
+        ]
+        frame = gpd.GeoDataFrame({"name": list("abcdefg")}, geometry=points, crs=4326, index=[1, 2, 1, 4, 5, 6, 1])
+        values = xarray.DataArray(
+            numpy.arange(28).reshape(7, 2, 2),
+            dims=["geometry", "t", "bands"],
+            coords={"geometry": frame.index, "t": [1, 2], "bands": ["red", "nir"]},
+            attrs={"units": "reflectance"},
+        )
+        cube = DriverVectorCube(frame, values)
+        result = cube.filter_bbox(west=0, south=0, east=2, north=2)
+        assert result.get_geometries().equals(frame.geometry.iloc[[2, 6]])
+        assert result._geometries["name"].tolist() == ["c", "g"]
+        xarray.testing.assert_identical(result.get_cube(), values.isel(geometry=[2, 6]))
+        assert cube.geometry_count() == 7
+
+    def test_filter_bbox_projected_geometries_without_values(self):
+        frame = gpd.GeoDataFrame(geometry=[Point(4, 50), Point(5, 51)], crs=4326).to_crs(3857)
+        cube = DriverVectorCube(frame, cube=None)
+        result = cube.filter_bbox(west=3.5, south=49.5, east=4.5, north=50.5, crs=pyproj.CRS(4326).to_wkt())
+        assert result.get_geometries().equals(frame.geometry.iloc[:1])
+        assert result.get_crs() == frame.crs
+        assert result.get_cube() is None
+
+    def test_filter_bbox_crossing_antimeridian(self):
+        frame = gpd.GeoDataFrame(geometry=[Point(-179, 1), Point(0, 1), Point(179, 1)], crs=4326)
+        cube = DriverVectorCube(frame, cube=None)
+        result = cube.filter_bbox(west=175, south=-5, east=-175, north=5)
+        assert result.get_geometries().equals(frame.geometry.iloc[[0, 2]])
+
+    def test_filter_bbox_projected_extent(self):
+        frame = gpd.GeoDataFrame(geometry=[Point(0.5, 0.5), Point(2, 2)], crs=4326)
+        cube = DriverVectorCube(frame, cube=None)
+        result = cube.filter_bbox(west=0, south=0, east=100000, north=100000, crs=3857)
+        assert result.get_geometries().equals(frame.geometry.iloc[:1])
+
+    @pytest.mark.parametrize("bound", [{"base": 0}, {"height": 10}])
+    def test_filter_bbox_vertical_extent(self, bound):
+        from openeo_driver.processes import ProcessArgs
+        from openeo_driver.processgraph.process_implementations.cubes import filter_bbox
+
+        cube = DriverVectorCube.from_geometry(Point(1, 1))
+        extent = {"west": 0, "south": 0, "east": 2, "north": 2, **bound}
+        with pytest.raises(OpenEOApiException, match="Vertical extents"):
+            filter_bbox(ProcessArgs({"data": cube, "extent": extent}, process_id="filter_bbox"), env=EvalEnv())
+
     @pytest.fixture
     def gdf(self) -> gpd.GeoDataFrame:
         """Fixture for a simple GeoPandas DataFrame from file"""
@@ -59,6 +113,26 @@ class TestDriverVectorCube:
     def test_geometry_count(self, gdf):
         vc = DriverVectorCube(gdf)
         assert vc.geometry_count() == 2
+
+    @pytest.mark.parametrize("dtype", ["float32", "U4"])
+    @pytest.mark.parametrize("only_numeric", [False, True])
+    def test_export_empty_cube_preserves_property_columns(self, gdf, dtype, only_numeric):
+        frame = gdf.iloc[:0]
+        values = xarray.DataArray(
+            numpy.empty((0, 2, 1), dtype=dtype),
+            dims=["geometry", "bands", "level"],
+            coords={"geometry": frame.index, "bands": ["red", "nir"], "level": [3]},
+        )
+        cube = DriverVectorCube(frame, values)
+        result = cube._as_geopandas_df(flatten_prefix="obs", include_properties=False, only_numeric=only_numeric)
+        assert result.empty
+        assert result.geometry.equals(frame.geometry)
+        if only_numeric and dtype == "U4":
+            assert result.columns.tolist() == ["geometry"]
+        else:
+            assert result.columns.tolist() == ["geometry", "obs~red~3", "obs~nir~3"]
+            if dtype == "float32":
+                assert result["obs~red~3"].dtype == numpy.dtype(dtype)
 
     def test_to_geojson(self, gdf):
         vc = DriverVectorCube(gdf)

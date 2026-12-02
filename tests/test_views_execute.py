@@ -2446,6 +2446,27 @@ class TestVectorCubeLoading:
         assert res.json == DictSubSet({"type": "FeatureCollection", "features": expected})
 
 
+@pytest.mark.parametrize("east,expected", [(3, ["first"]), (0.5, [])])
+def test_load_url_filter_bbox(api, east, expected):
+    source = get_path("geojson/FeatureCollection02.json")
+    with ephemeral_fileserver(source.parent) as root:
+        res = api.check_result(
+            {
+                "load": {"process_id": "load_url", "arguments": {"url": f"{root}/{source.name}", "format": "GeoJSON"}},
+                "bbox": {
+                    "process_id": "filter_bbox",
+                    "arguments": {
+                        "data": {"from_node": "load"},
+                        "extent": {"west": 0, "south": 0, "east": east, "north": 3},
+                    },
+                    "result": True,
+                },
+            }
+        )
+    assert res.json["type"] == "FeatureCollection"
+    assert [feature["properties"]["id"] for feature in res.json["features"]] == expected
+
+
 def test_no_nested_JSONResult(api):
     api.set_auth_bearer_token()
     api.post(
