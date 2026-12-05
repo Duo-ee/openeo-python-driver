@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     env:
-      CANDIDATE_SHA: d97f7253b717e8cea99512ba2219a54fa6fab3f4
+      CANDIDATE_SHA: 91ff84fcf33c4e11672cef0cd5005b2601cbccfd
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
